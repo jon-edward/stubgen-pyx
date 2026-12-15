@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from io import StringIO
 from pathlib import Path
 
-from Cython.Compiler import Errors, Options, Parsing
+from Cython.Compiler import Errors, ExprNodes, Nodes, Options, Parsing
 from Cython.Compiler.ModuleNode import ModuleNode
 from Cython.Compiler.Scanning import (
     FileSourceDescriptor,
@@ -92,6 +92,43 @@ def _check_include_cycles(
                 _check_include_cycles(
                     Path(include_path), context, _visiting | {resolved}
                 )
+
+
+def strip_function_bodies(node) -> None:
+    """Replace every function body in `node` with an empty statement list.
+
+    A stub only needs a function's signature, decorators and docstring
+    (already moved to `.doc` by the parser), never its body. Analysing
+    bodies dominates pipeline time: `AnalyseDeclarationsTransform` declares
+    every local, and fused-function expansion deep-copies the whole body
+    once per specialization. Locals would otherwise also produce
+    diagnostics for declarations that never reach the stub, and reach
+    `capture_static_types`, which records annotations against the
+    enclosing class: a method-local `v: str` would override the type of
+    a `cdef public double v` attribute.
+
+    Expressions are not descended into, since they cannot contain a
+    function definition with a body of its own.
+
+    The replacement keeps the original body's `pos`, which
+    `type_comments.py` reads to find a signature type comment, and
+    matches the empty `StatListNode` Cython itself produces for a
+    docstring-only function.
+    """
+    if node is None or isinstance(node, ExprNodes.ExprNode):
+        return
+    if isinstance(node, Nodes.FuncDefNode):
+        body = node.body
+        if body is not None:
+            node.body = Nodes.StatListNode(body.pos, stats=[])
+        return
+    for attr_name in node.child_attrs:
+        child = getattr(node, attr_name, None)
+        if isinstance(child, list):
+            for item in child:
+                strip_function_bodies(item)
+        else:
+            strip_function_bodies(child)
 
 
 @dataclass
@@ -228,6 +265,7 @@ def parse_file(
     tree.scope = scope
     tree.is_pxd = pxd
 
+    strip_function_bodies(tree)
     capture_static_types(tree)
 
     result = run_stub_pipeline(context, "pxd" if pxd else "pyx", tree)
@@ -303,6 +341,7 @@ def parse_str(
     # Snapshot structural type info before the pipeline can clear it --
     # see `capture_static_types`'s docstring for why this has to happen
     # here, before `run_stub_pipeline`, not after.
+    strip_function_bodies(tree)
     capture_static_types(tree)
 
     result = run_stub_pipeline(context, "pxd" if pxd else "pyx", tree)
