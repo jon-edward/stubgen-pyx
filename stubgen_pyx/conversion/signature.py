@@ -102,7 +102,7 @@ def _to_argument(arg: Nodes.CArgDeclNode) -> PyiArgument:
     """Convert a CArgDeclNode to a PyiArgument."""
     declarator: Nodes.CDeclaratorNode | Nodes.CPtrDeclaratorNode = arg.declarator  # type: ignore
     # `_declarator_name` recursively unwraps every declarator layer
-    # (pointer, const, func, array) down to the name -- a hardcoded
+    # (pointer, reference, const, func, array) down to the name -- a hardcoded
     # `declarator.base.name` only handles one `CPtrDeclaratorNode` layer
     # and breaks on a const-qualified pointer (`char* const x`), which
     # inserts an extra `CConstDeclaratorNode`. Falls back to `""`: a
@@ -146,7 +146,14 @@ def _to_argument(arg: Nodes.CArgDeclNode) -> PyiArgument:
         # reads that directly rather than ever consulting `base_type`/
         # inferred type.
         if not name:
-            name = arg.base_type.name  # type: ignore
+            name = getattr(arg.base_type, "name", None)
+            if not name:
+                source_desc, line, column = arg.pos
+                filename = getattr(source_desc, "filename", None) or "<unknown>"
+                raise ValueError(
+                    f"{filename}:{line}:{column}: could not determine the name "
+                    f"of an argument declared with {type(declarator).__name__}"
+                )
         annotation = _get_annotation(arg) if arg.annotation is not None else None
     else:
         annotation = _get_annotation(arg)

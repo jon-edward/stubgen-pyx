@@ -115,11 +115,14 @@ def extract_type_from_base_type(node, is_ptr: bool = False) -> str | None:
 def _declarator_name(
     decl: Nodes.CNameDeclaratorNode | Nodes.CPtrDeclaratorNode | _ConstDeclaratorNode,
 ) -> str | None:
-    """Recursively unwrap pointer/const/func declarators to reach the name."""
+    """Recursively unwrap every declarator layer (pointer, reference, const,
+    func, array) to reach the name."""
     if isinstance(
         decl,
         (
             Nodes.CPtrDeclaratorNode,
+            Nodes.CReferenceDeclaratorNode,
+            Nodes.CppRvalueReferenceDeclaratorNode,
             _ConstDeclaratorNode,
             Nodes.CFuncDeclaratorNode,
             Nodes.CArrayDeclaratorNode,
