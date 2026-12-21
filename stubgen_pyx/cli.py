@@ -8,10 +8,23 @@ import sys
 from pathlib import Path
 
 from ._version import __version__
-from .config import StubgenPyxConfig, load_symbol_overrides
+from .config import StubgenPyxConfig
 from .stubgen import ConversionResult, StubgenPyx
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_import_remap(value: str) -> tuple[str, str]:
+    source, separator, target = value.partition(":")
+    try:
+        if not separator:
+            raise ValueError("expected OLD:NEW")
+        StubgenPyxConfig(import_remaps={source: target})
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            f"invalid import remap {value!r}: {error}"
+        ) from error
+    return source, target
 
 
 def _create_parser() -> argparse.ArgumentParser:
@@ -168,13 +181,6 @@ Examples:
     )
 
     parser.add_argument(
-        "--symbol-overrides",
-        help="TOML file defining project-specific generated symbol rewrites",
-        type=Path,
-        default=None,
-    )
-
-    parser.add_argument(
         "--resolve-ctypedef-aliases",
         help="Replace a ctypedef alias with its underlying resolved type, and a "
         "cdef enum name with int, in annotations and attribute declarations "
@@ -203,6 +209,17 @@ Examples:
         "value (`def f(x: int = ...)` rather than `def f(x: int = 5)`), "
         "matching the convention most .pyi stubs use",
         action="store_true",
+    )
+
+    parser.add_argument(
+        "--import-remap",
+        metavar="OLD:NEW",
+        type=_parse_import_remap,
+        action="append",
+        default=[],
+        help="Remap an imported fully qualified symbol to a public Python symbol "
+        "in imports, annotations, and defaults. Repeat for multiple symbols. "
+        "Targets are trusted to exist; defining modules keep their names",
     )
 
     return parser
@@ -246,17 +263,6 @@ def main() -> None:
 
     logger.info(f"stubgen-pyx v{__version__}")
 
-    source_dir = Path(args.dir) if args.dir else Path(".")
-    try:
-        overrides_config = (
-            load_symbol_overrides(args.symbol_overrides)
-            if args.symbol_overrides is not None
-            else None
-        )
-    except (TypeError, ValueError) as error:
-        logger.error("Invalid symbol overrides: %s", error)
-        sys.exit(1)
-
     # CLI uses --no-* flags; config now uses positive booleans
     config = StubgenPyxConfig(
         sort_imports=not args.no_sort_imports,
@@ -272,17 +278,13 @@ def main() -> None:
         continue_on_error=args.continue_on_error,
         include_private=args.include_private,
         verbose=args.verbose,
-        module_root=overrides_config.module_root if overrides_config else None,
-        source_root=source_dir.resolve() if overrides_config else None,
-        symbol_overrides=overrides_config.overrides if overrides_config else (),
-        declaration_overrides=overrides_config.declaration_overrides
-        if overrides_config
-        else (),
+        import_remaps=dict(args.import_remap),
         resolve_ctypedef_aliases=args.resolve_ctypedef_aliases,
         include_dirs=list(args.include_dir) if args.include_dir else [],
         replace_defaults_with_ellipsis=args.replace_defaults_with_ellipsis,
     )
 
+    source_dir = Path(args.dir) if args.dir else Path(".")
     if args.file:
         pyx_file_pattern = str(source_dir / args.file)
     else:

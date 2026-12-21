@@ -144,6 +144,29 @@ stubgen-pyx . --exclude-pattern "**/tests/**" --exclude-pattern "vendor/**"
 stubgen-pyx . --include-dir /path/to/vendored/pxds
 ```
 
+**Remap imported symbols to their public Python names:**
+
+```bash
+stubgen-pyx . --import-remap pkg.kinds.thing_kind_t:pkg.kinds.ThingKind \
+    --import-remap pkg.internal.Widget:pkg.public.Widget
+```
+
+Each repeatable `--import-remap OLD:NEW` rule uses fully qualified symbol names.
+For example, references to an imported `pkg.kinds.thing_kind_t` become `ThingKind`
+in annotations and default values, with `from pkg.kinds import ThingKind` in the
+stub. Import aliases and relative imports are resolved using the source package.
+The defining module keeps its original declarations. Targets must be importable
+Python symbols; their existence is trusted without importing them. If a target
+name conflicts with another binding, generation reports an error.
+
+The Python API accepts the same rules as a dictionary:
+
+```python
+config = StubgenPyxConfig(
+    import_remaps={"pkg.kinds.thing_kind_t": "pkg.kinds.ThingKind"},
+)
+```
+
 **Disable specific transformations:**
 
 ```bash
@@ -314,6 +337,7 @@ All configuration is handled through the `StubgenPyxConfig` dataclass:
 | `continue_on_error`   | bool | False   | Continue processing even if a file fails               |
 | `include_private`     | bool | False   | Include private functions in the generated stub        |
 | `verbose`             | bool | False   | Enable verbose logging output                          |
+| `import_remaps` | dict[str, str] | {} | Map imported symbols to public Python names |
 | `include_docstrings`  | bool | True    | Include docstrings in the generated stub               |
 
 ## Example
