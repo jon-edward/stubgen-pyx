@@ -78,6 +78,8 @@ def render_pyrex_type(
         return None
     if getattr(t, "is_cv_qualified", False):
         return render_pyrex_type(t.cv_base_type, scope=scope, _depth=_depth)
+    if getattr(t, "is_reference", False) or getattr(t, "is_rvalue_reference", False):
+        return render_pyrex_type(t.ref_base_type, scope=scope, _depth=_depth)
     return _render_unqualified_pyrex_type(t, scope=scope, _depth=_depth)
 
 
