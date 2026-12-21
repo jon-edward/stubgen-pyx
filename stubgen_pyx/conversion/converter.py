@@ -156,8 +156,13 @@ class Converter:
 
     Transforms Cython Compiler AST nodes (as collected by visitors) into
     intermediate PyiElement representations for building .pyi stub files.
+
+    Use a new instance for each output file: `cimport_alias_map` accumulates
+    over the `.pyx` and its companion `.pxd`.
     """
 
+    #: Python type of each `libc`/`libcpp` name that a cimport binds, keyed by
+    #: the spelling the source uses (``cbool``, ``libcpp.bool``).
     cimport_alias_map: dict[str, str] = field(default_factory=dict)
 
     def convert_module(
@@ -216,7 +221,6 @@ class Converter:
         self, visitor: ImportVisitor, source_code: str
     ) -> list[PyiImport]:
         """Convert import visitor nodes to PyiImport objects."""
-        self.cimport_alias_map = {}
         imports = []
         for node in visitor.imports:
             raw = get_source(source_code, node)
@@ -230,13 +234,23 @@ class Converter:
         return imports
 
     def _collect_cimport_aliases(self, node: Nodes.Node) -> None:
+        if isinstance(node, Nodes.CImportStatNode):
+            self._add_qualified_aliases(node.as_name or node.module_name)
+            return
         if not isinstance(node, Nodes.FromCImportStatNode):
             return
         for _, original, alias in node.imported_names or ():
-            if alias and alias != original:
-                python_type = _CYTHON_TRANSLATIONS.get(original)
-                if python_type:
-                    self.cimport_alias_map[alias] = python_type
+            python_type = _CYTHON_TRANSLATIONS.get(original)
+            if python_type is None:
+                # Possibly a submodule: `from libc cimport stdint`.
+                if node.module_name in ("libc", "libcpp"):
+                    self._add_qualified_aliases(alias or original)
+            elif alias and alias != original:
+                self.cimport_alias_map[alias] = python_type
+
+    def _add_qualified_aliases(self, module: str) -> None:
+        for original, python_type in _CYTHON_TRANSLATIONS.items():
+            self.cimport_alias_map[f"{module}.{original}"] = python_type
 
     def _convert_cdef_assignments(
         self,
