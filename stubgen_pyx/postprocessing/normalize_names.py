@@ -6,13 +6,19 @@ import ast
 import logging
 from dataclasses import dataclass, field
 
+from .utils import dotted_name
+
 _logger = logging.getLogger(__name__)
 
 
 def normalize_names(
     tree: ast.AST, extra_translations: dict[str, str] | None = None
 ) -> ast.AST:
-    """Replace Cython type names with their Python equivalents in an AST."""
+    """Replace Cython type names with their Python equivalents in an AST.
+
+    A key of `extra_translations` is a plain name (``cbool``) or a dotted one
+    (``libcpp.bool``).
+    """
     return _NameNormalizer(extra_translations=extra_translations or {}).visit(tree)
 
 
@@ -53,6 +59,8 @@ _CYTHON_COMPLEXES: tuple[str, ...] = (
 
 _CYTHON_TRANSLATIONS: dict[str, str] = {
     "bint": "bool",
+    # Lets an alias of C++ `bool` resolve the same way as any other C type.
+    "bool": "bool",
     "string": "bytes",
     "unicode": "str",
     "void": "None",
@@ -79,6 +87,16 @@ class _NameNormalizer(ast.NodeTransformer):
     """Transform Cython type names to Python equivalents."""
 
     extra_translations: dict[str, str] = field(default_factory=dict)
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.expr:
+        old_name = dotted_name(node)
+        # Without a dot, the attribute's base is not a name (`f().cbool`).
+        if "." in old_name and old_name in self.extra_translations:
+            name = self.extra_translations[old_name]
+            _logger.debug("Normalized %s to %s", old_name, name)
+            return ast.Name(id=name, ctx=node.ctx)
+        self.generic_visit(node)
+        return node
 
     def visit_Name(self, node: ast.Name) -> ast.Name:
         old_name = node.id

@@ -170,15 +170,19 @@ cython_debug/
 # PyPI configuration file
 .pypirc
 
-tests/fixtures/*.pyi
-tests/fixtures/*.pyd
-tests/fixtures/*.c
-tests/fixtures/*.so
+tests/fixtures/**/*.pyi
+tests/fixtures/**/*.pyd
+tests/fixtures/**/*.c
+tests/fixtures/**/*.so
 
 # stress test packages
 /arrow
 /spaCy
 /h5py
+/cuda-python
 
 # profiling output
 *.prof
+
+# other dev artifacts
+call_graph.html
