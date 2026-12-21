@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from ._version import __version__
-from .config import StubgenPyxConfig
+from .config import StubgenPyxConfig, validate_import_remap
 from .stubgen import ConversionResult, StubgenPyx
 
 logger = logging.getLogger(__name__)
@@ -19,7 +19,7 @@ def _parse_import_remap(value: str) -> tuple[str, str]:
     try:
         if not separator:
             raise ValueError("expected OLD:NEW")
-        StubgenPyxConfig(import_remaps={source: target})
+        validate_import_remap(source, target)
     except ValueError as error:
         raise argparse.ArgumentTypeError(
             f"invalid import remap {value!r}: {error}"

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from ..parsing.parser import path_to_module_name
@@ -35,7 +34,7 @@ def apply_import_remaps(
     }
     if not active:
         return tree
-    return _ImportRemapper(active, package).visit(tree)
+    return _remap_module(tree, active, package)
 
 
 def _import_module(node: ast.ImportFrom, package: str | None) -> str:
@@ -63,188 +62,212 @@ def _dotted_name(node: ast.expr) -> str | None:
     return None
 
 
-def _declared_names(tree: ast.Module) -> set[str]:
-    names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            names.add(node.id)
-        elif isinstance(node, ast.arg):
-            names.add(node.arg)
-    return names
+def _declared_names(body):
+    for stmt in body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield stmt.name
+        elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            for target in (
+                stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            ):
+                for node in ast.walk(target):
+                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                        yield node.id
 
 
-@dataclass
-class _ImportRemapper(ast.NodeTransformer):
-    remaps: dict[str, str]
-    package: str | None
-    bindings: dict[str, str] = field(default_factory=dict, init=False)
-    occupied: dict[str, set[str | None]] = field(default_factory=dict, init=False)
-    targets: dict[str, str] = field(default_factory=dict, init=False)
-    imports: list[ast.ImportFrom] = field(default_factory=list, init=False)
+def _binding(module: str | None, alias: ast.alias) -> tuple[str, str]:
+    if module is not None:
+        return alias.asname or alias.name, f"{module}.{alias.name}"
+    if alias.asname:
+        return alias.asname, alias.name
+    # An unaliased dotted import binds only its first component.
+    root = alias.name.partition(".")[0]
+    return root, root
 
-    def visit_Module(self, node: ast.Module) -> ast.Module:
-        self.occupied = {name: {None} for name in _declared_names(node)}
-        body = []
-        mapped_imports = []
-        for statement in node.body:
-            if not isinstance(statement, (ast.Import, ast.ImportFrom)):
-                body.append(statement)
-                continue
-            module = (
-                _import_module(statement, self.package)
-                if isinstance(statement, ast.ImportFrom)
-                else None
-            )
-            kept = []
-            for alias in statement.names:
-                if alias.name == "*":
-                    kept.append(alias)
-                    continue
-                canonical = (
-                    f"{module}.{alias.name}" if module is not None else alias.name
-                )
-                local = alias.asname or (
-                    alias.name if module is not None else alias.name.split(".")[0]
-                )
-                bound = canonical if module is not None or alias.asname else local
-                self.bindings[local] = bound
-                if canonical in self.remaps:
-                    mapped_imports.append(self.remaps[canonical])
-                else:
-                    kept.append(alias)
-                    self.occupied.setdefault(local, set()).add(bound)
-                    if module is not None and alias.asname is None:
-                        self.targets[canonical] = local
-            if kept:
-                statement.names = kept
-                body.append(statement)
-        node.body = body
-        # Plan all bindings before rewriting so file order cannot hide a collision.
-        for target in mapped_imports:
-            self._target_name(target)
-        self.generic_visit(node)
-        index = 0
-        while index < len(node.body) and (
-            isinstance(node.body[index], ast.ImportFrom)
-            and node.body[index].module == "__future__"
+
+def _remap_module(tree, rules, package):
+    bindings = {}
+    owners = dict.fromkeys(_declared_names(tree.body))
+    exports = set()
+    existing = {}
+    mapped = {}
+    body = []
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "__all__" for t in stmt.targets
         ):
-            index += 1
-        node.body[index:index] = self.imports
-        return node
+            exports.update(
+                n.value for n in ast.walk(stmt.value) if isinstance(n, ast.Constant)
+            )
+        if not isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            body.append(stmt)
+            continue
+        module = (
+            _import_module(stmt, package) if isinstance(stmt, ast.ImportFrom) else None
+        )
+        kept = []
+        for alias in stmt.names:
+            local, bound = _binding(module, alias)
+            bindings[local] = bound
+            if bound in rules:
+                mapped[local] = rules[bound]
+                if alias.name == alias.asname:
+                    exports.add(local)
+                continue
+            kept.append(alias)
+            if module is not None and local == alias.name:
+                existing[bound] = alias
+                if owners.setdefault(local, bound) != bound:
+                    owners[local] = None
+            else:
+                owners[local] = None
+        if kept:
+            stmt.names = kept
+            body.append(stmt)
 
-    def _target_name(self, target: str) -> str:
+    if not mapped:
+        prefixes = set()
+        for source in rules:
+            while "." in source:
+                source = source.rpartition(".")[0]
+                prefixes.add(source)
+        if prefixes.isdisjoint(bindings.values()):
+            return tree
+    tree.body = body
+    visitor = _ImportRemapper(rules, bindings, existing, owners)
+    aliases = []
+    for local, target in mapped.items():
+        name = visitor.target_name(target)
+        if local in exports:
+            if name == local:
+                visitor.targets[target].asname = name
+            else:
+                aliases.append(ast.parse(f"{local} = {name}").body[0])
+    visitor.visit(tree)
+    # Module docstrings and future imports must precede ordinary imports.
+    index = int(ast.get_docstring(tree) is not None)
+    while (
+        index < len(body)
+        and isinstance(body[index], ast.ImportFrom)
+        and body[index].module == "__future__"
+    ):
+        index += 1
+    body[index:index] = visitor.imports
+    # A reused target import must precede its exported alias.
+    body.extend(aliases)
+    return tree
+
+
+class _ImportRemapper(ast.NodeTransformer):
+    def __init__(self, rules, bindings, existing, owners):
+        self.rules = rules
+        self.bindings = bindings
+        self.targets = existing
+        self.owners = owners
+        self.imports = []
+        self.shadowed = set()
+        self.in_annotation = False
+
+    def target_name(self, target):
         module, _, name = target.rpartition(".")
-        if self.occupied.get(name, set()) - {target}:
+        if name in self.shadowed or self.owners.get(name, target) != target:
             raise ValueError(
                 f"cannot remap import to {target!r}: name {name!r} is already taken"
             )
-        if target in self.targets:
-            return self.targets[target]
-        self.imports.append(
-            ast.ImportFrom(module=module, names=[ast.alias(name=name)], level=0)
-        )
-        self.occupied.setdefault(name, set()).add(target)
-        self.targets[target] = name
+        if target not in self.targets:
+            self.owners[name] = target
+            alias = self.targets[target] = ast.alias(name=name)
+            self.imports.append(ast.ImportFrom(module=module, names=[alias], level=0))
         return name
 
-    def _replacement(self, node: ast.expr) -> ast.expr | None:
-        dotted = _dotted_name(node)
-        if dotted is None:
-            return None
-        root, _, suffix = dotted.partition(".")
-        if root not in self.bindings:
-            return None
-        canonical = self.bindings[root] + ("." + suffix if suffix else "")
-        source = max(
-            (
-                source
-                for source in self.remaps
-                if canonical == source or canonical.startswith(source + ".")
-            ),
-            key=len,
-            default=None,
-        )
-        if source is None:
-            return None
-        replacement: ast.expr = ast.Name(
-            id=self._target_name(self.remaps[source]), ctx=ast.Load()
-        )
-        for part in canonical[len(source) :].lstrip(".").split("."):
-            if part:
-                replacement = ast.Attribute(
-                    value=replacement, attr=part, ctx=ast.Load()
-                )
-        return ast.copy_location(replacement, node)
-
-    def visit_Name(self, node: ast.Name) -> ast.expr:
-        if not isinstance(node.ctx, ast.Load):
-            return node
-        return self._replacement(node) or node
-
-    def visit_Attribute(self, node: ast.Attribute) -> ast.expr:
-        if isinstance(node.ctx, ast.Load):
-            replacement = self._replacement(node)
-            if replacement is not None:
-                return replacement
-        return self.generic_visit(node)
-
-    def _annotation(self, node: ast.expr | None) -> ast.expr | None:
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            try:
-                parsed = ast.parse(node.value, mode="eval").body
-            except SyntaxError:
-                return node
-            parsed = self._annotation(parsed)
-            if any(
-                self._replacement(part) is not None
-                for part in ast.walk(parsed)
-                if isinstance(part, ast.expr)
-            ):
-                return parsed
-            return node
-        if isinstance(node, ast.Subscript):
-            name = _dotted_name(node.value) or ""
-            root, _, suffix = name.partition(".")
-            canonical = self.bindings.get(root, root) + ("." + suffix if suffix else "")
-            if canonical in ("typing.Literal", "typing_extensions.Literal"):
-                return node
-            if canonical in (
-                "typing.Annotated",
-                "typing_extensions.Annotated",
-            ) and isinstance(node.slice, ast.Tuple):
-                node.slice.elts[0] = self._annotation(node.slice.elts[0])
-                return node
-        if node is not None:
-            for field_name, value in ast.iter_fields(node):
-                if isinstance(value, ast.expr):
-                    setattr(node, field_name, self._annotation(value))
-                elif isinstance(value, list):
-                    setattr(
-                        node,
-                        field_name,
-                        [
-                            self._annotation(v) if isinstance(v, ast.expr) else v
-                            for v in value
-                        ],
-                    )
+    def visit_ClassDef(self, node):
+        node.bases = [self.visit(base) for base in node.bases]
+        node.decorator_list = [self.visit(d) for d in node.decorator_list]
+        for keyword in node.keywords:
+            self.visit(keyword)
+        outer = self.shadowed
+        self.shadowed = set()
+        for stmt in node.body:
+            self.visit(stmt)
+            # Defaults see class attributes only after their declaration.
+            self.shadowed.update(_declared_names([stmt]))
+        self.shadowed = outer
         return node
 
-    def visit_arg(self, node: ast.arg) -> ast.arg:
+    def canonical(self, node):
+        root, _, suffix = (_dotted_name(node) or "").partition(".")
+        if root in self.shadowed or root not in self.bindings:
+            return None
+        return self.bindings[root] + ("." + suffix if suffix else "")
+
+    def _rewrite_reference(self, node):
+        if isinstance(node.ctx, ast.Load):
+            target = self.rules.get(self.canonical(node))
+            if target:
+                return ast.copy_location(
+                    ast.Name(id=self.target_name(target), ctx=ast.Load()), node
+                )
+        return node
+
+    visit_Name = _rewrite_reference
+
+    def visit_Attribute(self, node):
+        # Trying the full path before its base gives the most specific rule priority.
+        replacement = self._rewrite_reference(node)
+        return self.generic_visit(node) if replacement is node else replacement
+
+    def visit_Constant(self, node):
+        if not self.in_annotation or not isinstance(node.value, str):
+            return node
+        try:
+            parsed = ast.parse(node.value, mode="eval").body
+        except SyntaxError:
+            return node
+        if any(
+            self.canonical(part) in self.rules
+            for part in ast.walk(parsed)
+            if isinstance(part, (ast.Name, ast.Attribute))
+        ):
+            return self.visit(parsed)
+        return node
+
+    def visit_Subscript(self, node):
+        kind = self.canonical(node.value)
+        if kind in ("typing.Literal", "typing_extensions.Literal"):
+            previous = self.in_annotation
+            self.in_annotation = False
+            self.generic_visit(node)
+            self.in_annotation = previous
+            return node
+        if kind in ("typing.Annotated", "typing_extensions.Annotated") and isinstance(
+            node.slice, ast.Tuple
+        ):
+            node.slice.elts[0] = self.visit(node.slice.elts[0])
+            return node
+        return self.generic_visit(node)
+
+    def _annotation(self, node):
+        if node is None:
+            return None
+        self.in_annotation = True
+        result = self.visit(node)
+        self.in_annotation = False
+        return result
+
+    def visit_arg(self, node):
         node.annotation = self._annotation(node.annotation)
-        return self.generic_visit(node)
+        return node
 
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.AnnAssign:
+    def visit_AnnAssign(self, node):
         node.annotation = self._annotation(node.annotation)
-        return self.generic_visit(node)
+        if node.value is not None:
+            node.value = self.visit(node.value)
+        return node
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
+    def visit_FunctionDef(self, node):
         node.returns = self._annotation(node.returns)
-        return self.generic_visit(node)
+        self.visit(node.args)
+        node.decorator_list = [self.visit(d) for d in node.decorator_list]
+        return node
 
-    def visit_AsyncFunctionDef(
-        self, node: ast.AsyncFunctionDef
-    ) -> ast.AsyncFunctionDef:
-        node.returns = self._annotation(node.returns)
-        return self.generic_visit(node)
+    visit_AsyncFunctionDef = visit_FunctionDef

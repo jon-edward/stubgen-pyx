@@ -151,7 +151,7 @@ def test_remapping_attributes_preserves_store_targets():
         "ThingKind: int = 1",
         "def ThingKind(): ...",
         "from other import ThingKind",
-        "class Box:\n    def ThingKind(self): ...",
+        "from pkg.public import ThingKind\nclass ThingKind: ...",
     ],
 )
 def test_target_collisions_are_clear_errors(binding):
@@ -235,14 +235,10 @@ def test_defining_module_keeps_its_original_names(tmp_path):
     assert "pkg.public" not in result
 
 
-def test_no_remaps_preserves_existing_output():
+@pytest.mark.parametrize("remaps", [{}, {SOURCE: SOURCE}])
+def test_noop_rules_preserve_output(remaps):
     code = "from pkg.kinds import thing_kind_t\ndef f(x: thing_kind_t): ..."
-    assert process(code, remaps={}) == code
-
-
-def test_identical_source_and_target_are_a_noop():
-    code = "from pkg.kinds import thing_kind_t\ndef f(x: thing_kind_t): ..."
-    assert process(code, remaps={SOURCE: SOURCE}) == code
+    assert process(code, remaps=remaps) == code
 
 
 @pytest.mark.parametrize(
@@ -276,29 +272,16 @@ def test_config_defaults_are_independent():
     assert StubgenPyxConfig().import_remaps == {}
 
 
-def test_repeatable_cli_remaps():
-    args = cli._create_parser().parse_args(
-        [
-            ".",
-            "--import-remap",
-            f"{SOURCE}:{TARGET}",
-            "--import-remap",
-            "pkg.old.Widget:pkg.Widget",
-        ]
-    )
-    assert args.import_remap == [(SOURCE, TARGET), ("pkg.old.Widget", "pkg.Widget")]
-
-
 def test_cli_remaps_a_valid_cython_package(tmp_path):
     pkg = package(tmp_path)
     (pkg / "kinds.pxd").write_text(
-        "cpdef enum thing_kind_t:\n    SMALL = 0\n    LARGE = 1\n"
+        "cpdef enum thing_kind_t:\n    SMALL = 0\n    LARGE = 1\ncpdef enum color_t:\n    RED = 0\n"
     )
     (pkg / "kinds.pyx").touch()
     source = pkg / "widget.pyx"
     source.write_text(
-        "from .kinds cimport thing_kind_t\n\n"
-        "def make(thing_kind_t kind=thing_kind_t.SMALL):\n    return kind\n"
+        "from .kinds cimport thing_kind_t, color_t\n\n"
+        "def make(color_t color, thing_kind_t kind=thing_kind_t.SMALL):\n    return kind\n"
     )
     output = tmp_path / "stubs"
     result = subprocess.run(
@@ -312,7 +295,7 @@ def test_cli_remaps_a_valid_cython_package(tmp_path):
             "--import-remap",
             f"{SOURCE}:{TARGET}",
             "--import-remap",
-            "unused.old.Symbol:unused.public.Symbol",
+            "pkg.kinds.color_t:pkg.public.Color",
             "--exclude-attribution",
             "--exclude-docstrings",
         ],
@@ -322,21 +305,11 @@ def test_cli_remaps_a_valid_cython_package(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert (output / "widget.pyi").read_text() == (
-        "from pkg.public import ThingKind\n\n\ndef make(kind: ThingKind=ThingKind.SMALL): ...\n"
+        "from pkg.public import Color, ThingKind\n\n\ndef make(color: Color, kind: ThingKind=ThingKind.SMALL): ...\n"
     )
     assert "class thing_kind_t(IntEnum):" in (output / "kinds.pyi").read_text()
     assert "ThingKind" not in (output / "kinds.pyi").read_text()
     ast.parse((output / "widget.pyi").read_text())
-
-
-def test_existing_target_import_does_not_hide_a_conflicting_declaration():
-    with pytest.raises(ValueError, match="ThingKind.*already taken"):
-        process(
-            "from pkg.public import ThingKind\n"
-            "from pkg.kinds import thing_kind_t\n"
-            "class ThingKind: ...\n"
-            "def f(x: thing_kind_t): ..."
-        )
 
 
 def test_public_defining_module_does_not_import_itself(tmp_path):
@@ -360,3 +333,45 @@ def test_nested_forward_references_preserve_literal_and_annotated_metadata():
 def test_unmatched_nested_forward_references_keep_their_spelling():
     code = "from pkg.other import Other\ndef f(x: list['Other']): ..."
     assert process(code, trim_imports=False) == code
+
+
+def test_positional_config_compatibility():
+    config = StubgenPyxConfig(*([True] * 13), ["headers"], True, False)
+    assert config.include_dirs == ["headers"]
+    assert config.resolve_ctypedef_aliases is True
+    assert config.import_remaps == {}
+
+
+@pytest.mark.parametrize("export", [" as thing_kind_t", "\n__all__ = ['thing_kind_t']"])
+def test_preserve_exports(export):
+    result = process("from pkg.kinds import thing_kind_t" + export)
+    assert "from pkg.public import ThingKind" in result
+    assert "thing_kind_t = ThingKind" in result
+
+
+def test_same_name_reexport():
+    assert (
+        process(
+            "from pkg.internal import ThingKind as ThingKind",
+            remaps={"pkg.internal.ThingKind": TARGET},
+        )
+        == "from pkg.public import ThingKind as ThingKind"
+    )
+
+
+def test_class_shadowing_is_local():
+    result = process(
+        "from pkg.kinds import thing_kind_t\n"
+        "class Box:\n    def before(self, x: thing_kind_t): ...\n    thing_kind_t: int = 1\n    def f(self, x: int = thing_kind_t): ...\n"
+        "def g(ThingKind: thing_kind_t): ..."
+    )
+    assert "def before(self, x: ThingKind)" in result
+    assert "def f(self, x: int=thing_kind_t): ..." in result
+    assert "def g(ThingKind: ThingKind): ..." in result
+
+
+def test_target_collision_only_in_affected_class():
+    code = "from pkg.kinds import thing_kind_t\nclass Box:\n    ThingKind: int = 1\n"
+    assert "def f(x: ThingKind)" in process(code + "def f(x: thing_kind_t): ...")
+    with pytest.raises(ValueError, match="ThingKind.*already taken"):
+        process(code + "    def f(self, x: thing_kind_t): ...")

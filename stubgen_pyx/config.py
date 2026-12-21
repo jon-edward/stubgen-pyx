@@ -97,26 +97,15 @@ class StubgenPyxConfig:
     continue_on_error: bool = False
     include_private: bool = False
     verbose: bool = False
-    import_remaps: dict[str, str] = field(default_factory=dict)
     include_dirs: list[str] = field(default_factory=list)
     resolve_ctypedef_aliases: bool = False
     replace_defaults_with_ellipsis: bool = False
+    import_remaps: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         """Validate configuration and log warnings for unusual settings."""
         for source, target in self.import_remaps.items():
-            for name in (source, target):
-                if (
-                    not isinstance(name, str)
-                    or len(name.split(".")) < 2
-                    or any(
-                        not part.isidentifier() or keyword.iskeyword(part)
-                        for part in name.split(".")
-                    )
-                ):
-                    raise ValueError(
-                        f"import remap must use fully qualified Python names: {name!r}"
-                    )
+            validate_import_remap(source, target)
         if not any(
             [
                 self.sort_imports,
@@ -132,3 +121,18 @@ class StubgenPyxConfig:
 
         if self.continue_on_error:
             logger.info("Continuing on errors - failed files will be skipped")
+
+
+def validate_import_remap(source: str, target: str) -> None:
+    for name in (source, target):
+        if (
+            not isinstance(name, str)
+            or "." not in name
+            or any(
+                not part.isidentifier() or keyword.iskeyword(part)
+                for part in name.split(".")
+            )
+        ):
+            raise ValueError(
+                f"import remap must use fully qualified Python names: {name!r}"
+            )
