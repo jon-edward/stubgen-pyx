@@ -32,7 +32,7 @@ from Cython.Compiler.Scanning import (
     StringSourceDescriptor,
 )
 
-from ..conversion.static_annotations import capture_static_types
+from ..conversion.static_annotations import capture_pxd_only_names, capture_static_types
 from .comments import CommentIndex, extract_comments
 from .context import StubgenContext, find_root_package_dir, held_compiler_errors
 from .pipeline import run_stub_pipeline
@@ -267,6 +267,8 @@ def parse_file(
 
     strip_function_bodies(tree)
     capture_static_types(tree)
+    if not pxd:
+        capture_pxd_only_names(tree, scope)
 
     result = run_stub_pipeline(context, "pxd" if pxd else "pyx", tree)
 

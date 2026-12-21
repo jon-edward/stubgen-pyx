@@ -165,6 +165,9 @@ class Converter:
     #: the spelling the source uses (``cbool``, ``libcpp.bool``).
     cimport_alias_map: dict[str, str] = field(default_factory=dict)
 
+    #: Whether to emit what only the companion `.pxd` declares.
+    include_pxd_declarations: bool = True
+
     def convert_module(
         self,
         visitor: ModuleVisitor,
@@ -252,6 +255,12 @@ class Converter:
         for original, python_type in _CYTHON_TRANSLATIONS.items():
             self.cimport_alias_map[f"{module}.{original}"] = python_type
 
+    def _hidden_names(self, visitor: ScopeVisitor) -> set[str]:
+        """Return the names in this scope that must not reach the stub."""
+        if self.include_pxd_declarations:
+            return set()
+        return getattr(visitor.node, "_stubgen_pxd_only_names", None) or set()
+
     def _convert_cdef_assignments(
         self,
         visitor: ScopeVisitor,
@@ -267,6 +276,7 @@ class Converter:
         static_python_annotations = (
             getattr(visitor.node, "_stubgen_static_python_annotations", None) or {}
         )
+        hidden_names = self._hidden_names(visitor)
         for cdef_variable in visitor.cdef_variables:
             is_readonly = _is_readonly_cdef_attribute(cdef_variable)
             for name, base_type in get_cdef_variables(cdef_variable):
@@ -323,9 +333,12 @@ class Converter:
                 annotation = (
                     f"typing.Final[{resolved_type}]" if is_readonly else resolved_type
                 )
-                assignments.append(
-                    PyiAssignment(f"{name}: {annotation}", name=name, doc=doc)
-                )
+                # A hidden field still needs its resolved type below: a
+                # dataclass takes it as an `__init__` parameter.
+                if name not in hidden_names:
+                    assignments.append(
+                        PyiAssignment(f"{name}: {annotation}", name=name, doc=doc)
+                    )
                 handled_names.add(name)
                 resolved_types[name] = resolved_type
         return assignments, handled_names, resolved_types
@@ -830,7 +843,9 @@ class Converter:
         ]
 
         extra_assignments, extra_enums, extra_structs, extra_functions = (
-            convert_declared_entries(visitor, handled_names, ctypedef_aliases)
+            convert_declared_entries(
+                visitor, handled_names | self._hidden_names(visitor), ctypedef_aliases
+            )
         )
         functions = functions + extra_functions
 

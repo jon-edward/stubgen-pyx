@@ -14,6 +14,9 @@ class StubgenPyxConfig:
         sort_imports: Sort imports in the output (default: True).
         trim_imports: Remove unused imports (default: True).
         pxd_to_stubs: Merge .pxd file contents into stubs (default: True).
+            When False, the companion ``.pxd`` still resolves types, but
+            nothing that only it declares is emitted, including a ``cpdef
+            enum`` or a ``cdef public`` attribute.
         normalize_names: Normalize Cython type names to Python equivalents (default: True).
         deduplicate_imports: Remove duplicate imports (default: True).
         canonicalize_import_aliases: Use one name for a module imported under

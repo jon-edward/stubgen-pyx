@@ -114,7 +114,7 @@ Examples:
 
     parser.add_argument(
         "--no-pxd-to-stubs",
-        help="Disable inclusion of .pxd file contents in stubs",
+        help="Exclude everything that only the companion .pxd declares",
         action="store_true",
     )
 
