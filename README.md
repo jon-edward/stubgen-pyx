@@ -156,7 +156,7 @@ stubgen-pyx . --no-trim-imports
 # Don't normalize Cython types (keep bint, unicode, etc.)
 stubgen-pyx . --no-normalize-names
 
-# Exclude .pxd file contents
+# Exclude everything that only the companion .pxd declares
 stubgen-pyx . --no-pxd-to-stubs
 
 # Skip deduplicating imports
@@ -308,7 +308,7 @@ All configuration is handled through the `StubgenPyxConfig` dataclass:
 | `canonicalize_import_aliases` | bool | True | Use one name for a module imported under several names |
 | `trim_not_defined`    | bool | True    | Trim undefined names from annotations                  |
 | `fix_scalar_defaults` | bool | True    | Coerce char\*/bint literal defaults to match `bytes`/`bool` |
-| `pxd_to_stubs`        | bool | True    | Include .pxd file contents                             |
+| `pxd_to_stubs`        | bool | True    | Include what only the companion .pxd declares          |
 | `normalize_names`     | bool | True    | Normalize Cython types to Python equivalents           |
 | `exclude_attribution` | bool | False   | Skip adding stubgen-pyx attribution comment            |
 | `continue_on_error`   | bool | False   | Continue processing even if a file fails               |

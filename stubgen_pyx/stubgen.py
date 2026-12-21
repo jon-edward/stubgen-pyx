@@ -142,7 +142,7 @@ class StubgenPyx:
     config: StubgenPyxConfig = field(default_factory=StubgenPyxConfig)
 
     def _make_converter(self) -> Converter:
-        return Converter()
+        return Converter(include_pxd_declarations=self.config.pxd_to_stubs)
 
     def _make_builder(self) -> Builder:
         return Builder(

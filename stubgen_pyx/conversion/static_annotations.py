@@ -106,6 +106,54 @@ def capture_static_types(tree) -> None:
     _capture_static_types_recursive(tree, None, seen)
 
 
+def capture_pxd_only_names(tree, scope) -> None:
+    """Stash the names that only the companion ``.pxd`` declares.
+
+    Sets ``_stubgen_pxd_only_names`` on the module node and on each ``cdef
+    class`` node. Run this before the pipeline: `scope` then holds exactly what
+    the ``.pxd`` merge put there, and `tree` still has every declaration of the
+    ``.pyx``. ``Entry.pos`` cannot replace it, because a struct that the
+    ``.pxd`` forward-declares keeps the ``.pxd`` position.
+    """
+    declared, classes = _declared_names(tree.body)
+    tree._stubgen_pxd_only_names = set(scope.entries) - declared
+    for node in classes:
+        entry = scope.entries.get(node.class_name)
+        class_scope = getattr(getattr(entry, "type", None), "scope", None)
+        if class_scope is not None:
+            node._stubgen_pxd_only_names = (
+                set(class_scope.entries) - _declared_names(node.body)[0]
+            )
+
+
+def _declared_names(body) -> tuple[set[str], list[Nodes.CClassDefNode]]:
+    """Return the names that `body` declares in its own scope, and its ``cdef
+    class`` nodes."""
+    names: set[str | None] = set()
+    classes: list[Nodes.CClassDefNode] = []
+    pending = [body]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
+        elif isinstance(node, Nodes.CClassDefNode):
+            names.add(node.class_name)
+            classes.append(node)
+        elif isinstance(node, Nodes.CVarDefNode):
+            names.update(_declarator_name(d) for d in node.declarators)
+        elif isinstance(node, (Nodes.CFuncDefNode, Nodes.CTypeDefNode)):
+            names.add(_declarator_name(node.declarator))
+        elif isinstance(node, Nodes.SingleAssignmentNode):
+            names.add(getattr(node.lhs, "name", None))
+        elif isinstance(node, Nodes.ExprStatNode):
+            names.add(getattr(node.expr, "name", None))
+        elif getattr(node, "name", None):
+            names.add(node.name)
+        elif isinstance(node, Nodes.Node):
+            pending.extend(getattr(node, attr, None) for attr in node.child_attrs or ())
+    return {name for name in names if name}, classes
+
+
 def _capture_static_type(node) -> None:
     if hasattr(node, "base_type"):
         try:
