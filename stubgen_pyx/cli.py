@@ -8,10 +8,23 @@ import sys
 from pathlib import Path
 
 from ._version import __version__
-from .config import StubgenPyxConfig
+from .config import StubgenPyxConfig, validate_import_remap
 from .stubgen import ConversionResult, StubgenPyx
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_import_remap(value: str) -> tuple[str, str]:
+    source, separator, target = value.partition(":")
+    try:
+        if not separator:
+            raise ValueError("expected OLD:NEW")
+        validate_import_remap(source, target)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            f"invalid import remap {value!r}: {error}"
+        ) from error
+    return source, target
 
 
 def _create_parser() -> argparse.ArgumentParser:
@@ -198,6 +211,17 @@ Examples:
         action="store_true",
     )
 
+    parser.add_argument(
+        "--import-remap",
+        metavar="OLD:NEW",
+        type=_parse_import_remap,
+        action="append",
+        default=[],
+        help="Remap an imported fully qualified symbol to a public Python symbol "
+        "in imports, annotations, and defaults. Repeat for multiple symbols. "
+        "Targets are trusted to exist; defining modules keep their names",
+    )
+
     return parser
 
 
@@ -254,6 +278,7 @@ def main() -> None:
         continue_on_error=args.continue_on_error,
         include_private=args.include_private,
         verbose=args.verbose,
+        import_remaps=dict(args.import_remap),
         resolve_ctypedef_aliases=args.resolve_ctypedef_aliases,
         include_dirs=list(args.include_dir) if args.include_dir else [],
         replace_defaults_with_ellipsis=args.replace_defaults_with_ellipsis,

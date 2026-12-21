@@ -1,5 +1,6 @@
 """Configuration for stubgen-pyx code generation."""
 
+import keyword
 import logging
 from dataclasses import dataclass, field
 
@@ -30,6 +31,9 @@ class StubgenPyxConfig:
         continue_on_error: Continue processing files that failed (default: False).
         include_private: Include private members (default: False).
         verbose: Enable verbose logging (default: False).
+        import_remaps: Fully qualified imported symbols mapped to public Python
+            symbols. Targets are trusted to exist; local definitions keep their
+            original names (default: empty).
         include_dirs: Extra directories to search when resolving ``cimport``/
             ``include`` targets that aren't part of the project itself (e.g.
             a third-party ``.pxd``-only package). Each converted file's own
@@ -96,9 +100,12 @@ class StubgenPyxConfig:
     include_dirs: list[str] = field(default_factory=list)
     resolve_ctypedef_aliases: bool = False
     replace_defaults_with_ellipsis: bool = False
+    import_remaps: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
         """Validate configuration and log warnings for unusual settings."""
+        for source, target in self.import_remaps.items():
+            validate_import_remap(source, target)
         if not any(
             [
                 self.sort_imports,
@@ -114,3 +121,18 @@ class StubgenPyxConfig:
 
         if self.continue_on_error:
             logger.info("Continuing on errors - failed files will be skipped")
+
+
+def validate_import_remap(source: str, target: str) -> None:
+    for name in (source, target):
+        if (
+            not isinstance(name, str)
+            or "." not in name
+            or any(
+                not part.isidentifier() or keyword.iskeyword(part)
+                for part in name.split(".")
+            )
+        ):
+            raise ValueError(
+                f"import remap must use fully qualified Python names: {name!r}"
+            )

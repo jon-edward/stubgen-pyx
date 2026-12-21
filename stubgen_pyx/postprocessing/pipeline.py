@@ -17,6 +17,7 @@ from .collapse_funcdefs import collapse_funcdefs
 from .collect_names import collect_names
 from .deduplicate_imports import deduplicate_imports
 from .fix_scalar_defaults import fix_scalar_defaults
+from .import_remaps import apply_import_remaps
 from .normalize_member_spacing import normalize_member_spacing
 from .normalize_names import normalize_names
 from .overload_singledispatch import overload_singledispatch
@@ -47,7 +48,7 @@ def postprocessing_pipeline(
         Processed .pyi code after all enabled transformations.
     """
     pyi_ast = ast.parse(pyi_code, type_comments=True)
-    pyi_ast = _ast_transforms(pyi_ast, config, extra_translations)
+    pyi_ast = _ast_transforms(pyi_ast, config, extra_translations, pyx_path)
     pyi_code = ast.unparse(pyi_ast)
 
     pyi_code = collapse_funcdefs(pyi_code)
@@ -66,6 +67,7 @@ def _ast_transforms(
     tree: ast.AST,
     config: StubgenPyxConfig,
     extra_translations: dict[str, str] | None = None,
+    pyx_path: Path | None = None,
 ) -> ast.AST:
     """Apply all enabled AST-level transforms in the correct order."""
     if config.deduplicate_imports:
@@ -80,6 +82,7 @@ def _ast_transforms(
     # implementation referenced are then seen as unused.
     tree = remove_overload_implementations(tree)
     tree = unquote_annotations(tree)
+    tree = apply_import_remaps(tree, config.import_remaps, pyx_path)
 
     if config.canonicalize_import_aliases:
         tree = canonicalize_import_aliases(tree)
