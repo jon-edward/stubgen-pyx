@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from stubgen_pyx.config import StubgenPyxConfig
 from stubgen_pyx.parsing.parser import parse_str
 from stubgen_pyx.stubgen import StubgenPyx
@@ -25,7 +27,7 @@ cdef class K:
 """
     assert _messages(source) == [
         "'missing_pkg_xyz.pxd' not found",
-        "'missing_pkg_xyz/Thing.pxd' not found",
+        f"'missing_pkg_xyz{os.sep}Thing.pxd' not found",
     ]
 
 
@@ -38,7 +40,7 @@ cpdef f(Thing x):
 """
     assert _messages(source) == [
         "'missing_pkg_xyz.pxd' not found",
-        "'missing_pkg_xyz/Thing.pxd' not found",
+        f"'missing_pkg_xyz{os.sep}Thing.pxd' not found",
         "'Thing' is not a type identifier",
     ]
 
