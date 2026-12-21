@@ -8,6 +8,7 @@ from collections.abc import Generator
 from dataclasses import dataclass, field
 from typing import Literal, Union
 
+from .enum_classes import find_enum_classes
 from .utils import PUBLIC_BUILTIN_NAMES, dotted_name
 
 _logger = logging.getLogger(__name__)
@@ -42,7 +43,9 @@ def trim_not_defined(tree: ast.AST) -> ast.AST:
     definitions: Scopes = {(): {}}
     collector = _DefinedCollector(definitions)
     collector.visit(tree)
-    remover = _NotDefinedRemover(definitions, _contains_star_import(tree))
+    remover = _NotDefinedRemover(
+        definitions, _contains_star_import(tree), find_enum_classes(tree)
+    )
     tree = remover.visit(tree)
 
     for name in remover.replaced:
@@ -185,11 +188,13 @@ class _NotDefinedRemover(ast.NodeTransformer):
 
     Attributes:
         defined_names: Names defined in the module (not including builtins).
+        enum_classes: Scope keys of the enum classes in the module.
         replaced: Names that were replaced with Ellipsis.
     """
 
     scopes: Scopes
     contains_star_import: bool = False
+    enum_classes: set[tuple[str, ...]] = field(default_factory=set)
     replaced: list[str] = field(default_factory=list, init=False)
     scope_key: tuple[str, ...] = field(default=(), init=False)
 
@@ -256,11 +261,15 @@ class _NotDefinedRemover(ast.NodeTransformer):
         -target assignment keeps today's plain, unannotated Ellipsis
         value; rare in practice, and not worth the complexity of a type
         comment instead for that shape).
+
+        An enum member also stays unannotated: the typing spec treats an
+        annotated name in an enum class as a non-member attribute.
         """
         original_value = node.value
         new_value = self._replace_value_if_undefined(node.value)
         if (
             new_value is not original_value
+            and self.scope_key not in self.enum_classes
             and len(node.targets) == 1
             and isinstance(node.targets[0], ast.Name)
         ):
